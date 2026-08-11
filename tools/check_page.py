@@ -51,7 +51,15 @@ def main() -> int:
         want(cell["verdict"], f"{tag} verdict")
         # Usable counts have to be on the page, or a zero accuracy cell is
         # indistinguishable from a cell that produced nothing to grade.
-        want(f"{cell['off']['usable']} / {cell['on']['usable']}", f"{tag} usable counts")
+        # Three states, per condition, so a zero accuracy cell can be read as
+        # answered-and-wrong, truncated, or silent without leaving the page.
+        for cond in ("off", "on"):
+            c = cell[cond]
+            want(f"{c['answered']}&nbsp;/&nbsp;{c['truncated_no_answer']}"
+                 f"&nbsp;/&nbsp;{c['empty_no_answer']}", f"{tag} {cond} three states")
+        want(f"{cell['off']['cap_hits']} / {cell['on']['cap_hits']}", f"{tag} cap hits")
+        want(f"{cell['off']['cap_hit_rate'] * 100:.0f}% / "
+             f"{cell['on']['cap_hit_rate'] * 100:.0f}%", f"{tag} cap hit rates")
         for cond in ("off", "on"):
             v = cell[cond]["accuracy_usable"]
             want("n/a" if v is None else f"{v * 100:.1f}%", f"{tag} {cond} accuracy among usable")

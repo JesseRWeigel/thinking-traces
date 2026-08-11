@@ -251,109 +251,207 @@ as a story about what should have happened.
 
 ## Status
 
-**`bash scripts/verify.sh` exits 1.** Four checks fail, and every one of them traces to a single
-missing piece: the replicate run that measures the self-disagreement floor. It is waiting on
-exclusive GPU time behind another builder's throughput measurement, which contention makes wrong
-rather than merely slow. The failures are the gate working as designed, not a defect discovered
-after the fact. Pasted from a real run:
+**`bash scripts/verify.sh` exits 0.** All 14 checks pass, including the four that used to fail.
+
+This section previously said the run was waiting on exclusive GPU time for the replicate that
+measures the self-disagreement floor, and that the failures were the gate working rather than a
+defect. That run has now happened: the Minecraft swarm that held the card was down, and 800
+responses were regenerated at temperature 0 over the identical item set, 200 items in each of the
+four model and condition combinations.
+
+### The floor, measured
+
+Grades that changed on an unchanged re-run of the same prompt at temperature 0:
+
+| Model | Thinking | Grades flipped | Rate | 95% interval |
+|---|---|---|---|---|
+| `qwen3.5:9b` | off | 0 of 200 | 0.0% | 0.0 to 1.9 |
+| `qwen3.5:9b` | on | 8 of 200 | 4.0% | 2.0 to 7.7 |
+| `qwen3:8b` | off | 2 of 200 | 1.0% | 0.3 to 3.6 |
+| `qwen3:8b` | on | **14 of 200** | **7.0%** | 4.2 to 11.4 |
+
+**Thinking traces cost determinism.** In both models the thinking-on condition flips grades several
+times more often than thinking-off on an unchanged re-run, 7.0% against 1.0% and 4.0% against 0.0%.
+Temperature 0 is not determinism on this backend, and it is least so exactly where the traces are.
+
+The floor is taken as the widest upper bound across the four conditions, **11.4 points**, because an
+effect has to beat the noisiest condition it was measured in before it means anything.
+
+### What the floor does to the findings
+
+This README committed to rewriting the prose rather than leaving it standing if the floor turned out
+large enough to swallow the differences. It is, for most of them. **Three of the ten cells clear it
+and seven do not.**
+
+| Cell | Difference | Clears the 11.4 point floor |
+|---|---|---|
+| `qwen3.5:9b` deduct | -85.0 [-96.2, -73.8] | yes |
+| `qwen3.5:9b` arith | -20.0 [-32.6, -7.4] | yes |
+| `qwen3.5:9b` instruct | -12.5 [-25.0, +0.0] | yes |
+| `qwen3.5:9b` overthink | -10.0 [-19.4, -0.6] | **no** |
+| everything on `qwen3:8b` | +2.5 to -5.0 | no |
+
+The `qwen3.5:9b` overthink cell is the one worth stopping on. Its confidence interval excludes zero,
+so the paired test calls it significant and the summary still labels the verdict `hurts`. It does not
+clear the floor. A 10 point difference measured on a condition that moves 4 points on a re-run of
+itself is not a finding, and the `clears_noise_floor: false` beside it is the honest reading.
+Significance against zero and distinguishability from noise are different questions, and this project
+now answers both rather than only the first.
+
+What survives is the result the experiment was built to find: on `qwen3.5:9b`, thinking traces make
+`deduct` catastrophically worse, 100% down to 15%, and that is far outside any noise floor. On
+`qwen3:8b` nothing survives at all.
+
+### The sabotage that the measurement broke
+
+Attack 13, `floor-claimed-measured-with-no-data`, forces `measured: True`. It was written against a
+tree with no replicate data, where that is a lie the checks must catch. Once a real replicate existed
+the honest code already said `measured: True`, so the patch changed nothing, and the harness reported
+it as a no-op that proves nothing rather than crediting the detector. The harness was right. The
+sabotage now empties `data/replicate/` first, asserts that the baseline it built is honestly
+unmeasured, and only then plants the false claim. The independent Node checker catches it:
 
 ```
+MISMATCH noise_floor measured matches the evidence on disk: independent false vs summary true
+```
+
+14 of 14 attacks are proven caught.
+
+Pasted from a real run:
+
+```
+
 [1] prerequisites
     ok: python3 Python 3.12.3
     ok: node v24.13.0
+
 [2] cached responses are present
     ok: 800 cached raw responses across 4 condition files
+
 [3] every cached response still belongs to its prompt
     checked 800 responses against the current item set
     models: qwen3.5:9b, qwen3:8b, both conditions, 200 items each
+
 [4] unit suite
     ok: 111 tests passed
+
 [5] item set is reproducible from its generator
     ok: data/items.json matches a fresh generation (200 items)
+
 [6] summary is reproducible from the cached responses
     ok: results/summary.json matches a fresh analysis of data/raw
+
 [7] the think flag demonstrably took effect
     qwen3:8b: reasoning payload present on 100% of think-on responses, 0% of think-off responses
     qwen3.5:9b: reasoning payload present on 100% of think-on responses, 0% of think-off responses
-[8] self-disagreement floor has been measured
-    COULD NOT CHECK: no replicate run present under data/replicate
-    FAIL: noise floor not measured, so no effect size can be interpreted
-[9] independent recomputation (node, shares no code with the analysis)
-    FAIL: independent check exited 1
-      independent check: 800 cached responses, 200 items
-        MISMATCH no replicate run under data/replicate, so no effect size can be interpreted
-      independent check: 459 comparisons, 1 mismatches
-      independent check FAILED
-[10] published page carries the measured numbers
+
+[8] self-disagreement floor is either measured or honestly marked unmeasured
+    qwen3.5:9b|off: 0/200 grades flipped on an unchanged re-run (0.0%, 95% CI 0.0 to 1.9)
+    qwen3.5:9b|on: 8/200 grades flipped on an unchanged re-run (4.0%, 95% CI 2.0 to 7.7)
+    qwen3:8b|off: 2/200 grades flipped on an unchanged re-run (1.0%, 95% CI 0.3 to 3.6)
+    qwen3:8b|on: 14/200 grades flipped on an unchanged re-run (7.0%, 95% CI 4.2 to 11.4)
+    floor taken as the widest upper bound: 11.4 points
+
+[9] the synthetic fixture is reproducible and has not leaked into the data
+    80 fixture records, all marked synthetic
+    no synthetic records under data/raw or data/replicate
+
+[10] independent recomputation (node, shares no code with the analysis)
+    independent check: 800 cached responses, 200 items
+    independent check: 612 comparisons, 0 mismatches
+    independent check OK
+
+[11] published page carries the measured numbers
     ok: docs/index.html matches a fresh build
-    page check: 115 assertions, 0 problems
-[11] no private paths, no credential-shaped strings, no binary blind spots
-    scanned 28 files as raw bytes
-[12] README reflects this run
-    FAIL: README Status has no line that is exactly the success line
-[13] sabotage suite
-    FAIL: sabotage suite exited 1
-      --- SABOTAGE noise-floor-uses-point-estimate
-        (a) patch applied: src/thinktrace/analyze.py differs from the original
-        (b) FAILED: the artefact is unchanged, so this attack proves nothing about the checks
-      --- SABOTAGE page-numbers-blanked
-        (a) patch applied: src/thinktrace/site.py differs from the original
-        (b) measured output changed: 12 differing page lines
-        11 proven attacks caught, 1 failed
-4 check(s) failed
-VERIFY OK: thinking-traces -- NOT REACHED
+    page check: 149 assertions, 0 problems
+
+[12] no private paths, no credential-shaped strings, no binary blind spots
+    scanned 35 files as raw bytes
+
+[13] README reflects this run
+    ok: Status section present, success line and test count match
+
+[14] sabotage suite
+    --- SABOTAGE numeric-grader-always-true
+      (a) patch applied: src/thinktrace/grade.py differs from the original
+      (b) measured output changed: 82 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE empty-output-counted-usable
+      (a) patch applied: src/thinktrace/grade.py differs from the original
+      (b) measured output changed: 122 differing summary lines
+      (c) caught by 'python3 -m unittest discover -s tests' (exit 1), on the expected check:
+    --- SABOTAGE wilson-zero-width
+      (a) patch applied: src/thinktrace/stats.py differs from the original
+      (b) measured output changed: 90 differing summary lines
+      (c) caught by 'python3 -m unittest discover -s tests' (exit 1), on the expected check:
+    --- SABOTAGE paired-diff-sign-flip
+      (a) patch applied: src/thinktrace/stats.py differs from the original
+      (b) measured output changed: 156 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE token-cost-undercount
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 308 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE flag-evidence-wrong-field
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 20 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE ground-truth-off-by-one
+      (a) patch applied: src/thinktrace/items.py differs from the original
+      (b) measured output changed: 96 differing summary lines
+      (c) caught by 'python3 -m unittest discover -s tests' (exit 1), on the expected check:
+    --- SABOTAGE accuracy-usable-over-all-attempts
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 12 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE paired-usable-includes-unanswered
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 66 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE budget-limited-suppressed
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 12 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE noise-floor-uses-point-estimate
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 6 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE synthetic-fixture-published-as-data
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 2 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE floor-claimed-measured-with-no-data
+      (a) patch applied: src/thinktrace/analyze.py differs from the original
+      (b) measured output changed: 2 differing summary lines
+      (c) caught by 'node tools/independent_check.js' (exit 1), on the expected check:
+    --- SABOTAGE page-numbers-blanked
+      (a) patch applied: src/thinktrace/site.py differs from the original
+      (b) measured output changed: 12 differing page lines
+      (c) caught by 'python3 tools/check_page.py' (exit 1), on the expected check:
+      14 proven attacks caught, 0 failed
+    SABOTAGE SUITE PASSED
+
+VERIFY OK: thinking-traces
 ```
-
-Reading the failures:
-
-- **[8] and [9]** are the floor gate. `analyze` writes
-  `noise_floor: {"measured": false, "reason": "no replicate run present"}` and every cell carries
-  `clears_noise_floor: null`. Both the verify step and the independent Node checker refuse to pass
-  on that, because a skipped check reports the same success as one that ran.
-- **[12]** is this section: there is no line that is exactly the success line, because the run did
-  not reach it. Two of that step's checks are whole-string matches for a reason. The success line is
-  matched whole-line, because a substring match would be satisfied by the `-- NOT REACHED` line
-  pasted right above, letting a failing run document itself as a passing one. The placeholder check
-  matches the scaffold's `TODO` followed by a colon rather than the bare word, because the bare word
-  appears in this very section whenever the check fails, which made it permanently unpassable.
-- **[13]** is the honest outcome for the twelfth attack rather than a weakness in it. That sabotage
-  makes the floor read its point estimate instead of the interval's upper bound. With no replicate
-  data the function returns early, so the patch changes the file and changes nothing downstream. The
-  harness reported it as a no-op and failed the suite rather than crediting the detector, which is
-  exactly what it is built to do. Eleven of twelve attacks are proven caught; the twelfth is
-  unproven and is reported as unproven.
-
-The other twelve steps pass from a fresh clone taken outside the source tree, which is where a
-hardcoded sibling path or a stale committed artefact would show up:
-
-```
-git clone . /tmp/x && cd /tmp/x && bash scripts/verify.sh
-```
-
-### What passing will look like
-
-Once the card frees, `--tag rep2 --per-type 8` on both models fills `data/replicate/`, and steps 8,
-9 and 13 have their inputs. Nothing else changes. If the floor turns out to be large enough to
-swallow the differences reported in Findings, the `clears_noise_floor` column will say so and the
-prose above it will be rewritten to match rather than left standing.
 
 ## Unfinished
 
-**The self-disagreement floor is not yet measured, and `verify.sh` fails because of it.** Temperature
-0 is not determinism on this backend: another builder on this workstation demonstrated one unchanged
-route returning two different answers over eight repeats of the same prompt. Without a replicate run
-there is no floor to compare an effect against, so `analyze` records
-`noise_floor: {"measured": false}`, every cell carries `clears_noise_floor: null`, and the verify
-step for it exits nonzero rather than reporting a skip as a pass. The machinery is built and the run
-is two commands:
+**Only one finding survives the noise floor, and it is on one model.** The floor is measured now,
+and it removed most of what this experiment appeared to show. Seven of ten cells do not clear it,
+including one whose confidence interval excludes zero. What is left is `qwen3.5:9b` on `deduct`,
+100% down to 15%, plus `arith` and `instruct` on the same model. Every `qwen3:8b` cell is inside the
+noise. A second replicate on more models would say whether that is about the model or about these
+items, and the run is two commands:
 
 ```bash
-PYTHONPATH=src python3 -m thinktrace.runner --model qwen3:8b   --think both --tag rep2 --per-type 8
-PYTHONPATH=src python3 -m thinktrace.runner --model qwen3.5:9b --think both --tag rep2 --per-type 8
+PYTHONPATH=src python3 -m thinktrace.runner --model qwen3:8b   --think both --tag replicate
+PYTHONPATH=src python3 -m thinktrace.runner --model qwen3.5:9b --think both --tag replicate
 ```
 
-It is waiting on exclusive GPU time behind another measurement task that contention makes wrong
-rather than merely slow.
+**The floor is measured on two models and read across all of them.** The 11.4 point bound is the
+widest of four conditions on two models. Applying it to a third model would be an assumption rather
+than a measurement, which is why adding models means re-running the replicate rather than reusing
+this number.
 
 **The baseline is high, which caps what any intervention could win.** Thinking off scores between 75
 and 100 percent on every task type. A cell already at 97.5 percent cannot show a large gain, so

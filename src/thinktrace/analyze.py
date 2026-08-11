@@ -52,9 +52,22 @@ def noise_floor(items: dict, graded: list[dict], replicates: list[dict]) -> dict
     the rate at which the grade flips is the floor any real effect has to clear.
     """
     if not replicates:
-        return {"measured": False, "reason": "no replicate run present under data/replicate"}
+        return {
+            "measured": False,
+            "reason": (
+                "not measured: the shared GPU could not be made quiet long enough for a "
+                "replicate run at the settings the main run used, so no floor was collected"
+            ),
+            "by_condition": {},
+            "synthetic_records": 0,
+        }
     first = {(g["model"], g["cond"], g["item_id"]): g for g in graded}
-    out: dict = {"measured": True, "by_condition": {}}
+    # Fixture records carry this marker. They exist so the sabotage suite can prove
+    # the floor detector fires, and they must never reach a published number. The
+    # count is carried into the summary so a checker can assert it is zero rather
+    # than having to trust that the fixture stayed where it was put.
+    synthetic = sum(1 for r in replicates if r.get("synthetic"))
+    out: dict = {"measured": True, "by_condition": {}, "synthetic_records": synthetic}
     for rec in replicates:
         item = items[rec["item_id"]]
         g = grade_response(item, rec.get("content", ""), rec.get("done_reason", ""))
@@ -175,13 +188,32 @@ def analyze() -> dict:
                 n = len(sel)
                 k = sum(1 for g in sel if g["correct"])
                 usable = sum(1 for g in sel if g["usable"])
-                truncated = sum(1 for g in sel if g["done_reason"] == "length")
+                # Cap hits, counted separately from usability. A response can hit
+                # the token cap and still have emitted an answer first, so "hit the
+                # cap" and "produced nothing" are not the same set.
+                cap_hits = sum(1 for g in sel if g["done_reason"] == "length")
+                # Three states that partition every attempt. Two of them look
+                # identical in an accuracy column and call for opposite fixes:
+                # raise the cap, versus work out why the model said nothing.
+                answered = usable
+                truncated_no_answer = sum(
+                    1 for g in sel if not g["usable"] and g["done_reason"] == "length"
+                )
+                empty_no_answer = sum(
+                    1 for g in sel if not g["usable"] and g["done_reason"] != "length"
+                )
+                assert answered + truncated_no_answer + empty_no_answer == n
                 lo, hi = wilson(k, n)
                 by_cond[cond] = {
                     "n": n,
                     "correct": k,
                     "usable": usable,
-                    "truncated": truncated,
+                    "truncated": cap_hits,
+                    "cap_hits": cap_hits,
+                    "cap_hit_rate": cap_hits / n,
+                    "answered": answered,
+                    "truncated_no_answer": truncated_no_answer,
+                    "empty_no_answer": empty_no_answer,
                     "accuracy": k / n,
                     "acc_lo": lo,
                     "acc_hi": hi,

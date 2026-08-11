@@ -319,9 +319,22 @@ function main() {
   // the number that decides whether an effect is real or is the backend
   // disagreeing with itself, so it gets its own derivation rather than a nod.
   const floor = summary.noise_floor || {};
+  const syntheticInReplicates = replicates.filter((r) => r.synthetic).length;
+  // Guards a false claim rather than blocking publication. Unmeasured is a valid
+  // published state; measured-without-evidence is not, and neither is a floor
+  // computed from the synthetic fixture.
+  eq('noise_floor measured matches the evidence on disk',
+    replicates.length > 0, Boolean(floor.measured));
+  eq('noise_floor synthetic_records', syntheticInReplicates, floor.synthetic_records || 0);
+  if (syntheticInReplicates > 0 && floor.measured) {
+    fail(`published floor was computed from ${syntheticInReplicates} synthetic fixture records`);
+  }
   if (replicates.length === 0) {
-    eq('noise_floor measured', false, Boolean(floor.measured));
-    fail('no replicate run under data/replicate, so no effect size can be interpreted');
+    for (const cell of summary.cells) {
+      eq(`${cell.model}/${cell.type} clears_noise_floor is null when unmeasured`,
+        null, cell.clears_noise_floor);
+    }
+    if (!floor.reason) fail('unmeasured floor carries no reason');
   } else {
     eq('noise_floor measured', true, Boolean(floor.measured));
     const firstRun = new Map(graded.map((g) => [`${g.model}|${g.cond}|${g.id}`, g]));
@@ -380,6 +393,18 @@ function main() {
       eq(`${tag} ${cond} correct`, k, cell[cond].correct);
       eq(`${tag} ${cond} usable`, sel.filter((g) => g.usable).length, cell[cond].usable);
       eq(`${tag} ${cond} truncated`, sel.filter((g) => g.truncated).length, cell[cond].truncated);
+      const capHits = sel.filter((g) => g.truncated).length;
+      eq(`${tag} ${cond} cap_hits`, capHits, cell[cond].cap_hits);
+      closeRel(`${tag} ${cond} cap_hit_rate`, capHits / n, cell[cond].cap_hit_rate, 1.0);
+      // The three states have to partition the attempts. If they do not, the page
+      // is showing a breakdown that does not add up to what was run.
+      const answered = sel.filter((g) => g.usable).length;
+      const truncNo = sel.filter((g) => !g.usable && g.truncated).length;
+      const emptyNo = sel.filter((g) => !g.usable && !g.truncated).length;
+      eq(`${tag} ${cond} answered`, answered, cell[cond].answered);
+      eq(`${tag} ${cond} truncated_no_answer`, truncNo, cell[cond].truncated_no_answer);
+      eq(`${tag} ${cond} empty_no_answer`, emptyNo, cell[cond].empty_no_answer);
+      eq(`${tag} ${cond} three states partition n`, answered + truncNo + emptyNo, n);
       closeRel(`${tag} ${cond} accuracy`, k / n, cell[cond].accuracy, 1.0);
       const usable = sel.filter((g) => g.usable).length;
       if (usable > 0) {

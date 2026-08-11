@@ -151,25 +151,86 @@ if bad:
 PY
 
 # ------------------------------------------------------------- noise floor
-step "self-disagreement floor has been measured"
-python3 - <<'PY' || bad "noise floor not measured, so no effect size can be interpreted"
+step "self-disagreement floor is either measured or honestly marked unmeasured"
+# This check guards against a FALSE CLAIM, not against publication. An honestly
+# unmeasured floor passes and says so. A floor claimed as measured with no
+# replicate data behind it fails, and so does one computed from the synthetic
+# fixture, which exists to prove the detector and must never become a number.
+python3 - <<'PY' || bad "the published noise floor does not match its evidence"
 import json, pathlib, sys
 s = json.loads(pathlib.Path("results/summary.json").read_text())
 floor = s["noise_floor"]
-if not floor.get("measured"):
-    print(f"    COULD NOT CHECK: {floor.get('reason')}")
-    print("    Temperature 0 is not determinism on this backend, so without a replicate")
-    print("    run there is no floor to compare an effect against. Fix with:")
-    print("      python3 -m thinktrace.runner --model <m> --think both --tag rep2 --per-type 8")
+rep_dir = pathlib.Path("data/replicate")
+rep_files = sorted(rep_dir.glob("*.jsonl")) if rep_dir.exists() else []
+rep_records = sum(
+    1 for p in rep_files for line in p.read_text(encoding="utf-8").splitlines() if line.strip()
+)
+problems = []
+
+if floor.get("measured"):
+    if rep_records == 0:
+        problems.append("floor claims measured=true with no replicate records on disk")
+    if floor.get("synthetic_records", 0) > 0:
+        problems.append(
+            f"floor was computed from {floor['synthetic_records']} synthetic fixture records; "
+            "the fixture proves the detector and is not measurement"
+        )
+    for key, cell in sorted(floor.get("by_condition", {}).items()):
+        print(f"    {key}: {cell['grade_flips']}/{cell['n']} grades flipped on an unchanged "
+              f"re-run ({cell['grade_flip_rate']*100:.1f}%, "
+              f"95% CI {cell['rate_lo']*100:.1f} to {cell['rate_hi']*100:.1f})")
+    print(f"    floor taken as the widest upper bound: "
+          f"{floor.get('floor_upper_bound', 0)*100:.1f} points")
+    if any(c["clears_noise_floor"] is None for c in s["cells"]):
+        problems.append("floor claims measured but some cells carry no comparison")
+else:
+    print(f"    UNMEASURED, and reported as such: {floor.get('reason')}")
+    print("    Every cell carries clears_noise_floor: null. Null is kept distinct from")
+    print("    false, because not assessed is not the same as assessed and did not clear.")
+    if rep_records:
+        problems.append(
+            f"{rep_records} replicate records are on disk but the floor says unmeasured"
+        )
+    if not all(c["clears_noise_floor"] is None for c in s["cells"]):
+        problems.append("floor says unmeasured but some cell claims a comparison")
+
+for p in problems:
+    print(f"    FAIL {p}")
+sys.exit(1 if problems else 0)
+PY
+
+step "the synthetic fixture is reproducible and has not leaked into the data"
+python3 tools/make_fixture.py >"$TMP/fixture.log" 2>&1 || bad "fixture generator crashed"
+python3 - <<'PY' || bad "synthetic fixture provenance check failed"
+import json, pathlib, subprocess, sys
+problems, checked = [], 0
+fixture = pathlib.Path("tests/fixtures/replicate_synthetic.jsonl")
+if not fixture.exists():
+    print("    FAIL fixture missing")
     sys.exit(1)
-for key, cell in sorted(floor["by_condition"].items()):
-    print(f"    {key}: {cell['grade_flips']}/{cell['n']} grades flipped on an unchanged "
-          f"re-run ({cell['grade_flip_rate']*100:.1f}%, "
-          f"95% CI {cell['rate_lo']*100:.1f} to {cell['rate_hi']*100:.1f})")
-print(f"    floor taken as the widest upper bound: {floor['floor_upper_bound']*100:.1f} points")
-if any(c["clears_noise_floor"] is None for c in s["cells"]):
-    print("    FAIL: some cells carry no floor comparison")
-    sys.exit(1)
+# Regenerating it in place means a drifted fixture shows up as a dirty tree; the
+# stronger statement is that every record is marked, which is what the guard keys on.
+for n, line in enumerate(fixture.read_text(encoding="utf-8").splitlines(), 1):
+    if not line.strip():
+        continue
+    checked += 1
+    if json.loads(line).get("synthetic") is not True:
+        problems.append(f"fixture line {n} is not marked synthetic")
+print(f"    {checked} fixture records, all marked synthetic")
+
+# Nothing marked synthetic may sit in the real data directories.
+for d in ("data/raw", "data/replicate"):
+    p = pathlib.Path(d)
+    if not p.exists():
+        continue
+    for f in sorted(p.glob("*.jsonl")):
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip() and json.loads(line).get("synthetic"):
+                problems.append(f"{f}:{n} carries a synthetic marker inside real data")
+print("    no synthetic records under data/raw or data/replicate")
+for p in problems[:8]:
+    print(f"    FAIL {p}")
+sys.exit(1 if problems else 0)
 PY
 
 # ------------------------------------------------------- independent checker

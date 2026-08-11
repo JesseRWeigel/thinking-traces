@@ -89,6 +89,12 @@ def usable_acc(cond: dict) -> str:
     return "n/a" if v is None else f"{v * 100:.1f}%"
 
 
+def three_states(cond: dict) -> str:
+    """answered / truncated with no answer / empty with no answer."""
+    return (f"{cond['answered']}&nbsp;/&nbsp;{cond['truncated_no_answer']}"
+            f"&nbsp;/&nbsp;{cond['empty_no_answer']}")
+
+
 def verdict_html(cell: dict) -> str:
     v = cell["verdict"]
     words = {
@@ -129,8 +135,10 @@ def build(summary: dict) -> str:
                 + ("<br><span class='budget'>budget limited</span>"
                    if c["budget_limited"] else "")
                 + "</td>"
-                f"<td>{c['off']['usable']} / {c['on']['usable']}"
-                f"<br><span class='ci'>of {c['off']['n']}</span></td>"
+                f"<td>{three_states(c['off'])}<br>{three_states(c['on'])}</td>"
+                f"<td>{c['off']['cap_hits']} / {c['on']['cap_hits']}"
+                f"<br><span class='ci'>{c['off']['cap_hit_rate'] * 100:.0f}% / "
+                f"{c['on']['cap_hit_rate'] * 100:.0f}%</span></td>"
                 f"<td>{usable_acc(c['off'])} / {usable_acc(c['on'])}</td>"
                 f"<td>{c['off']['gen_tokens_mean']:.0f}</td>"
                 f"<td>{c['on']['gen_tokens_mean']:.0f}</td>"
@@ -161,7 +169,8 @@ def build(summary: dict) -> str:
 <thead><tr>
   <th>Task type</th><th>Acc, off</th><th>Acc, on</th><th>Paired diff (pts)</th>
   <th>Paired diff, answered only</th><th>Verdict</th>
-  <th>Usable off / on</th><th>Acc among usable, off / on</th>
+  <th>Answered / truncated / empty<br><span class="ci">off then on</span></th>
+  <th>Cap hits off / on</th><th>Acc among usable, off / on</th>
   <th>Tok off</th><th>Tok on</th><th>Token cost</th>
   <th>Pts / 1k extra tok</th><th>Extra decode</th><th>Pts / extra s</th>
 </tr></thead>
